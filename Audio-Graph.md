@@ -13,21 +13,21 @@ flowchart LR
         VMS ---|"module-loopback"| VMSRC
     end
 
-    subgraph call["Per call — created at startup, torn down at exit"]
+    subgraph percall["Per call — created at startup, torn down at exit"]
         DUCK["sidetap_live_duck<br/><i>pw-loopback, volume-controlled</i>"]
         CAPN["sidetap_live.&lt;track&gt;.&lt;uuid&gt;<br/><i>capture nodes</i>"]
     end
 
-    subgraph state["On disk"]
+    subgraph ondisk["On disk"]
         CONF["~/.config/pipewire/pipewire.conf.d/<br/>90-sidetap-mic.conf"]
         JRN["~/.local/state/sidetap_live/<br/>routing-journal.json"]
     end
 
     CONF -.defines.-> perm
-    JRN -.records.-> call
+    JRN -.records.-> percall
 
     style perm fill:#d3f9d8
-    style call fill:#ffe3e3
+    style percall fill:#ffe3e3
 ```
 
 ---
