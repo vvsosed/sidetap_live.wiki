@@ -69,8 +69,13 @@ translation for the whole call, with nothing on screen explaining why.
 `~/.local/state/sidetap_live/routing-journal.json` **atomically, before** calling
 the linker.
 
+The temp file is fsynced before the rename and the directory after it.
+
 **Breaks:** a `kill -9` in that window leaves the graph rewired with nothing on
-disk to repair from. `doctor --repair` cannot help you.
+disk to repair from. `doctor --repair` cannot help you. Without the fsyncs the
+bar is only `kill -9` — the page cache outlives a dying process, but not a
+power loss, and a journal that comes back reverted describes a graph that has
+already changed.
 
 ### The duck defaults open and fails open
 
@@ -107,6 +112,36 @@ flowchart LR
 **Breaks:** transitioning from the receive thread closes a session out from under
 the loop iterating it, and would need a second lock around the whole state
 machine.
+
+**Two deliberate exceptions**, both touching only `_pending` and the state,
+never the session the pump is iterating:
+
+| | Why it cannot wait for the pump |
+|---|---|
+| `note_goaway` opens the replacement | a fresh session emits nothing for ~3 s; waiting for the next block spends `time_left` that the rotation needs |
+| `_drop_pending` clears a dead replacement | leaving it set means the switch is forced onto a corpse at `OVERLAP_MAX_S`, and nothing reports it dead again |
+
+### A retired session's events are dropped
+
+A session that is neither on air nor warming is retired. `close()` does not
+discard what it already queued, so its last chunks arrive after the handover.
+
+**Breaks:** dispatching them replays a sentence the listener has already heard
+— the same artefact discarding the replacement's early output exists to
+prevent, arriving from the other side. Its `Closed` is dropped too: a session
+retired on purpose must not read as the live one dying.
+
+### The TUI polls `session.stop`; the pipeline never calls into it
+
+The SIGINT/SIGTERM handler does nothing but set that flag.
+
+**Breaks:** a TUI that does not read it means `App.run()` never returns, so
+`shutdown()` never runs and `router.restore()` never runs — the call stays
+routed through the duck, silenced, until somebody presses a key. Ctrl-C cannot
+stand in: Textual clears the terminal's `ISIG` flag while it owns the screen,
+so no SIGINT is delivered at all. Anything slow behind a hotkey belongs on a
+worker for the same reason — `b` reaches `pw-dump` and `pw-link`, which froze
+every key including quit.
 
 ---
 
@@ -177,11 +212,36 @@ discarded, switch when it is warm **and** the outgoing output is silent.
 Closing inside `time_left` is **mandatory** — the server aborts with 1008
 otherwise.
 
-### A failed open falls back to SUSPENDED, not OPENING
+### A failed open falls back to SUSPENDED, not OPENING — and gives up eventually
 
 **Breaks:** nothing re-wakes an `OPENING` direction and nothing sends from one,
 so leaving it there makes the direction **silently dead for the rest of the
 call**, noticed only by the dead-air alarm.
+
+`REOPEN_BACKOFF_S = 2.0` paces the retry so a revoked key does not become a
+rate-limit ban — but retrying forever is its own failure. A blip clears; a
+rejected language code fails identically every time. After
+`FATAL_OPEN_FAILURES = 5` the direction reports itself dead once through
+`Session._on_direction_fatal`, which stops that direction's pump and stops the
+call when both are gone. Retries continue; only the report is latched.
+
+### Routing defers until the duck has ports, not merely a node
+
+PipeWire announces a Node before its Ports finish registering, and
+`pw-loopback` is a freshly-forked process when the first `poll_once()` runs.
+
+**Breaks:** `_route_locked` decides the unlink from the speakers and the link
+into the duck separately, so a snapshot caught in that window cuts the call
+loose and joins it to nothing. Every unlink *succeeds*, so the stream is marked
+routed and **never retried**, with nothing logged — the failure warning is
+gated on something having failed, and nothing did.
+
+### `resolve()` refuses a port of the wrong direction
+
+**Breaks:** retrying a missed lookup across every port of the node hands
+`pw-link` a backwards port and journals it as the link that was asked for.
+Returning `None` makes `restore()` and `repair()` report a ref they cannot
+resolve, which is something a user can act on.
 
 ### Third-party imports are lazy
 
@@ -251,3 +311,9 @@ sessions **mid-word on every rotation**.
   this project uses no GCP credentials — and the machine is attached to a live
   GCP project that re-authenticating has broken before.
 - **`transcripts/` is gitignored.** It holds real conversation content.
+- **`uvx ruff check .` must pass**, and CI runs it. The ruleset is deliberately
+  narrow and `pyproject.toml` records what it leaves out and why — the
+  watchers' blind excepts, the transcript's long-lived handle, hand-wrapped
+  comments. A linter that flags the design is a linter that gets switched off.
+- **CI runs the suite with the credential variables unset.** That is the
+  assertion behind "no credentials", not a precaution.

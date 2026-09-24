@@ -98,7 +98,7 @@ uv run sidetap-live run --app zoom --their-lang ru-RU --my-lang en-US
 | `--mic NAME` | auto | microphone node name or substring |
 | `--latency` | `100ms` | PipeWire stream latency |
 | `--out PATH` | `transcripts` | where transcripts land |
-| `--lag-cap SECONDS` | `30` | un-spoken translation allowed before dropping the oldest |
+| `--lag-cap SECONDS` | `30` | un-spoken translation allowed before dropping the oldest. **Must be greater than 0** — at or below, every chunk is instantly over the cap and playout drops to the first pause on every submit |
 | `--duck-level 0.0-1.0` | `0.0` | how loud the original stays under the translation |
 | `--echo-out` / `--no-echo-out` | on | synthesise even when you already speak their language |
 | `--idle-suspend` / `--no-idle-suspend` | on | close after 45 s of silence |
@@ -138,7 +138,7 @@ it, which is why `--no-tui` and the headless test suite are the same code path.
 | `backlog` | translated audio queued but not yet played | **climbing = the headline finding** |
 | `offset` | speech onset → first output chunk | ~0.25 s is normal |
 | `dropped` | seconds the lag cap threw away | not a count of utterances — there are none |
-| `overlap` | fraction of wall clock where **both** tracks carry speech | the measure of whether humans stopped taking turns |
+| `overlap` | fraction of wall clock where **both** tracks carry speech | the measure of whether humans stopped taking turns. Shows `—`, not `0%`, when `webrtcvad` is missing and it cannot be measured at all |
 | `dead air` | speech in, nothing out for `DEAD_AIR_S` = 6 s | |
 | `no audio` | no capture at all for `NO_AUDIO_S` = 15 s | |
 
@@ -240,6 +240,11 @@ uv run sidetap-live doctor --their-lang ru-RU --my-lang en-US
 
 That is not decoration. The region-subtag bug passed a one-block probe and
 killed a real call — see [experiment 6](Experiments#experiment-6--the-1007-post-mortem).
+
+> These two flags were parsed and read by nothing until a code review caught
+> it: the probe always opened `en` whatever you passed, while the help text
+> said "check this language too". The page described the behaviour it should
+> have had. It now has it.
 
 ### After a crash
 

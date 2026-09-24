@@ -105,7 +105,7 @@ offsets to correct, so sidetap's "audio time is not elapsed time" invariant has
 
 | | |
 |---|---|
-| **Automated tests** | 321, running with no audio hardware, no network, no credentials |
+| **Automated tests** | 351, running with no audio hardware, no network, no credentials |
 | **Experiments** | 6 measurements, [recorded with their numbers](Experiments) |
 | **Real calls** | 2, both surfacing bugs the suite could not ([see why](Testing#what-the-suite-structurally-cannot-catch)) |
 | **Next milestone** | [`docs/manual-smoke.md`](Testing#the-manual-checklist) — 12 checks that need a second human |

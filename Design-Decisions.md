@@ -193,9 +193,20 @@ showing the last two words.
 |---|---|
 | **Does overlap rise while backlog stays flat?** | The central one. Needs [manual smoke check 10](Testing#check-10-is-the-experiment) and a second human. |
 | Experiment 5 with the user's own voice | Five-minute job, not done |
-| `_on_direction_fatal` is dead code | Either wire a fatal path from `DirectionInterpreter` or delete it |
-| A config-shape test driving `build_config` | The gap that let the region-subtag bug through; still open |
 | Six consecutive rotations | One is measured; a full-hour call is not |
+| A LICENSE | The repository is public and has none |
+| Shutdown latency | Recorder and sink teardown is sequential, ~2 s each before the join budget starts. Needs a subprocess-lifecycle change on the audio path, so it wants the smoke checklist, not a batch |
+
+Two entries left this table by being resolved rather than answered, and both
+are worth recording as corrections:
+
+- **`_on_direction_fatal` is dead code.** It was, and is not any more — a code
+  review wired `_open()`'s consecutive-failure count to it. See
+  [Session Lifecycle](Session-Lifecycle#a-failed-open-falls-back-to-suspended-not-opening).
+- **A config-shape test driving `build_config`.** This was never actually
+  open: `tests/test_live.py` has called `build_config` directly, including with
+  `ru-RU`, since v1. The gap that let the region-subtag bug through was the
+  *probe* sending one block where the real thing sends thousands.
 
 ---
 

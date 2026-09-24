@@ -180,7 +180,7 @@ flowchart TB
 
 `types.py` and `ports.py` are the floor: stdlib only, no third-party imports, no
 I/O. Everything above them can be faked at that boundary, which is how
-[321 tests run with no hardware](Testing).
+[351 tests run with no hardware](Testing).
 
 ---
 

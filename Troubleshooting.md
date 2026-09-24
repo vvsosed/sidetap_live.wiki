@@ -137,6 +137,11 @@ language produces no output and the duck opens so you hear them raw. OUT has
 **no raw path to fall through to** — your real microphone is never linked to the
 messenger. Silence on OUT means they hear *nothing at all*.
 
+Under `--no-tui` this is no longer silent in the log either: both `DEAD AIR`
+and `NO AUDIO` are reported per direction. A deaf capture node delivers zero
+bytes rather than silence, which looks healthy at every stage downstream, so
+`NO AUDIO` is the only thing that sees it.
+
 ---
 
 ## A direction goes quiet and never comes back
@@ -153,6 +158,20 @@ A stuck `OVERLAPPING` past `OVERLAP_MAX_S = 15` s is usually the
 `find_silence_boundary(...) is None` mistake — it makes continuous speech read
 as never-silent, so the switch condition never fires.
 → [Invariant](Invariants#use-has_speech-never-find_silence_boundary-is-none)
+
+**`RUNNING`, and stuck, is the newer shape.** Three ways a direction used to
+end up on air and mute, all found by a code review and all now handled — if you
+see one of these again, the handling has regressed:
+
+| Log line to look for | What had happened |
+|---|---|
+| nothing at all | the replacement was force-promoted after `OVERLAP_MAX_S` onto a session that had already died, so the direction accepted audio and produced silence with nothing left to report it |
+| `could not open a replacement session` | the replacement never opened, the rotation was never retried, and the server ended the session with 1008 at `time_left` |
+| `replacement session died before taking over` | expected, and healthy — it stays on the outgoing session and retries |
+
+If a direction is `RUNNING`, its `backlog` is flat at zero and no audio is
+playing, the session behind it is dead. Restart the call; there is no hotkey
+that reopens a session.
 
 ---
 
@@ -218,6 +237,44 @@ program's `--repair` tear down the other's live duck.
 `webrtcvad` is not importable. `uv sync` installs `webrtcvad-wheels`.
 `doctor` reports this as a warning rather than a failure — the program still
 works, it just loses both optimisations.
+
+---
+
+## The call went silent the moment the program started
+
+The duck sits between your messenger and your speakers, so a half-built route
+takes the audio with it. `_route_locked` decides the unlink from the speakers
+and the link into the duck separately, and PipeWire announces a node before its
+ports finish registering — so a poll landing in that window used to cut the
+call loose and join it to nothing, mark the stream routed, and never retry.
+
+Fixed by deferring the whole poll until the duck has input ports. If it recurs:
+
+```bash
+pw-link -l | grep -i zoom        # is the stream linked to anything at all?
+wpctl status | grep sidetap      # did sidetap_live_duck register ports?
+```
+
+Quitting restores the speaker links from the journal, so a clean exit gets your
+audio back even when this happens.
+→ [Invariant](Invariants#routing-defers-until-the-duck-has-ports-not-merely-a-node)
+
+---
+
+## Ctrl-C does nothing, or the graph is still rewired after exit
+
+Textual clears the terminal's `ISIG` flag while it owns the screen, so **Ctrl-C
+is not delivered as a signal at all** during a call — its own `ctrl+c` binding
+only prints a hint. Use **`q`**.
+
+`SIGTERM` (`kill <pid>`, `systemctl stop`) does work: the TUI polls
+`session.stop` at 10 Hz and exits, which is what lets `shutdown()` and
+`router.restore()` run. If a process was killed with `SIGKILL`, or died before
+restore finished:
+
+```bash
+uv run sidetap-live doctor --repair
+```
 
 ---
 

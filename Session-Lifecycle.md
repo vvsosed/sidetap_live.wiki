@@ -106,7 +106,33 @@ sequenceDiagram
 
 The replacement is **fed the same audio from the moment it opens**, so by the
 time it takes over it already has context — that is what removes the 3-second
-hole rather than merely relocating it.
+hole rather than merely relocating it. It is also billed from that moment:
+two live sessions are being fed, and a rotation is the one stretch of a call
+where the input cost genuinely doubles.
+
+### Two ways the replacement can fail
+
+**It never opens.** `_open_pending` runs on the receive thread, whose loop logs
+and swallows, so an unguarded refusal there cancelled the rotation in silence —
+`_pending` stayed `None`, the state stayed `RUNNING`, and since `GoAway` does
+not arrive twice, nothing tried again. The session then ran past `time_left`
+into a server 1008, mid-conversation. `_goaway_at` records the debt, and the
+pump retries on the next block, paced by `REOPEN_BACKOFF_S`.
+
+**It opens and then dies.** A `Closed` from `_pending` used to be discarded, so
+the replacement never warmed, `OVERLAP_MAX_S` expired, and the switch was forced
+onto a session whose `events()` had already ended — after which nothing reported
+it dead again and the direction was silent for the rest of the call. It is now
+dropped, the outgoing session stays on air, and the rotation stays owed.
+
+### The outgoing session's last words
+
+`close()` does not discard what a session already queued. Its final chunks
+arrive after the handover, and dispatching them replays a sentence the listener
+has already heard — the same artefact discarding the replacement's early output
+exists to prevent, arriving from the other side. Events from a session that is
+neither on air nor warming are dropped, including its `Closed`: one retired on
+purpose must not read as the live one dying.
 
 ### The silence test is not the silence test you would write first
 
@@ -171,6 +197,20 @@ flowchart TB
 `REOPEN_BACKOFF_S = 2.0` paces the retry so that a revoked API key does not turn
 into a rate-limit ban.
 
+**Retrying forever is its own failure.** A network blip clears; a rejected
+language code or a revoked key fails identically every time. After
+`FATAL_OPEN_FAILURES = 5` consecutive failures — about ten seconds — the
+direction reports itself dead once through `Session._on_direction_fatal`, which
+stops that direction's pump and stops the call when both are gone. Retries
+continue; only the report is latched, so a direction that recovers still
+recovers.
+
+Until this was wired, `_on_direction_fatal` had no production caller at all:
+the method and its `direction_stop` events were reachable only from tests, so a
+permanently misconfigured `--their-lang` retried against the API every two
+seconds for the entire call and the "both directions are dead" stop could never
+fire.
+
 Similarly, `_reopen` **promotes a pending replacement** rather than orphaning it.
 Opening a third session while `_pending` keeps being fed forever leaks a socket,
 a thread and a bill.
@@ -186,6 +226,7 @@ All in `sidetap_live/types.py`.
 | `IDLE_SUSPEND_S` | 45.0 | Close the session after this much silence |
 | `PREROLL_S` | 3.0 | How much recent capture is replayed on wake |
 | `REOPEN_BACKOFF_S` | 2.0 | Pace between failed open attempts |
+| `FATAL_OPEN_FAILURES` | 5 | Consecutive failed opens before the direction reports itself dead |
 | `OVERLAP_MAX_S` | 15.0 | Hard cap on how long two sessions may both run |
 | `LAG_CAP_S` | 30.0 | Un-spoken translation allowed before dropping the oldest |
 | `DEAD_AIR_S` | 6.0 | Speech in, nothing out for this long → alarm |

@@ -2,10 +2,10 @@
 
 ```bash
 env -u GOOGLE_APPLICATION_CREDENTIALS -u GEMINI_API_KEY uv run pytest -q
-# 321 passed in 2.31s
+# 351 passed in 7.0s
 ```
 
-That command is the point. **321 tests run with no audio hardware, no network
+That command is the point. **351 tests run with no audio hardware, no network
 and no credentials**, in about two seconds — and the `env -u` prefix is how you
 verify that property still holds after a change.
 
@@ -74,7 +74,7 @@ test_tui       test_types
 > tell you that PipeWire accepted it, that node 42 was the duck, or that
 > anything got quieter.
 
-Two real calls produced five bugs that **321 tests and six experiments did not
+Two real calls produced five bugs that **351 tests and six experiments did not
 catch between them**:
 
 | Bug | Why the suite missed it |
@@ -192,15 +192,26 @@ Recorded so nobody assumes otherwise:
   stereo/mono only.
 - **A call longer than an hour.** One rotation is measured to work; six
   consecutive ones are not.
-- **A config-shape test driving `build_config`** rather than a hand-written
-  config. This is the gap that let the region-subtag bug through, and it is
-  still open.
+> **Corrected.** An earlier version of this page listed "a config-shape test
+> driving `build_config`" as an open gap. It is not, and was not when this was
+> written: `tests/test_live.py` calls `build_config` directly, including with
+> `ru-RU`, and asserts the region subtag is stripped. The gap that let the
+> region-subtag bug through was the *probe*, which sent one block where the
+> real thing sends thousands — see [Experiments](Experiments#experiment-6--the-1007-post-mortem).
 
 ---
 
 ## Contributing
 
 - **`uv` only.** Never `pip install`, never activate `.venv` by hand.
+- **`uvx ruff check .` must pass.** The ruleset in `pyproject.toml` is
+  deliberately narrow and documents what it leaves out and why — the watchers'
+  blind excepts, the transcript's long-lived handle, hand-wrapped comments. A
+  linter that flags the design is a linter that gets switched off.
+- **CI runs the suite with `GEMINI_API_KEY` and `GOOGLE_APPLICATION_CREDENTIALS`
+  unset.** That is the assertion behind "no credentials", not a precaution: a
+  test that quietly started reaching for real ones would pass locally and fail
+  nowhere until it mattered.
 - **`main` is only ever updated through a pull request.** Every change — a
   one-line bug fix found mid-conversation included — goes on its own branch.
 - **Read [Invariants](Invariants) first** if you are touching the audio path.
