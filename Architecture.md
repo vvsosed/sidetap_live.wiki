@@ -141,7 +141,7 @@ the **two tracks together**, and neither pump can see the other.
 | `cost.py` | audio-token rates as configuration | **new** |
 | `playout.py` | chunk queue, `DuckControl`, `has_speech` | rewritten |
 | `metrics.py` | backlog, offset, overlap, rotations, cost | ported, reshaped |
-| `transcript.py` | event-stream `.jsonl` + interleaved `.md` | rewritten |
+| `transcript.py` | event-stream `.jsonl` + three `.md` renderings (interleaved, original, translated) | rewritten |
 | `tui.py` | Textual dashboard, hotkeys | ported, reshaped |
 | `doctor.py` | environment checks, virtual-mic config | ported, API checks replaced |
 | `run.py` | `Session` — builds every stage, startup/shutdown | ported, rewired |
@@ -205,6 +205,13 @@ So `transcript.py` writes **timestamped events** to `.jsonl` and only groups the
 into readable paragraphs when rendering `.md`. It cuts the *source* at its
 sentence ends, and the *target* at its first sentence end at or after that time,
 bounded by `TARGET_SENTENCE_TOLERANCE_S = 3.0`.
+
+The same grouping feeds all three renderings, and `.original.md` /
+`.translated.md` are that one grouping **filtered afterwards**. Filtering the
+events first would hand `_paragraphs` a target-only list, which makes the
+boundary the last fragment of the call and renders an entire hour as a single
+paragraph — `test_the_split_files_share_the_interleaved_file_s_block_boundaries`
+guards it.
 
 Writing the naive thing — one transcript line per event — produced a 611-line
 file of two-word fragments on a real call. See

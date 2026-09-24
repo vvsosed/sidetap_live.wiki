@@ -163,12 +163,26 @@ doing now.
 
 ## Transcripts
 
-Two files per session in `--out` (default `transcripts/`, **gitignored**):
+Four files per session in `--out` (default `transcripts/`, **gitignored**),
+all sharing one stem:
 
 | File | Content |
 |---|---|
 | `<stamp>.jsonl` | every transcription event, timestamped, unpaired |
-| `<stamp>.md` | the same events rendered into readable paragraphs |
+| `<stamp>.md` | the same events rendered into readable paragraphs, both streams interleaved |
+| `<stamp>.original.md` | only the `source` blocks — what was actually said |
+| `<stamp>.translated.md` | only the `target` blocks — what each side heard |
+
+**Neither split file is monolingual.** There are two directions, so the
+originals are their language *and* yours, and the translations likewise; the
+`**Them**` / `**You**` labels are what carries it. The three Markdown files are
+one paragraph grouping filtered three ways, so their blocks share boundaries
+and timestamps — `.original.md` and `.translated.md` can be read side by side,
+block for block.
+
+Only the `.jsonl` is written as the call runs. The Markdown is rendered at
+close and nothing regenerates it, so a `kill -9` leaves the events and none of
+the readable files.
 
 The `.md` groups fragments into paragraphs of up to `PARAGRAPH_SPAN_S = 18` s
 (hard cap `PARAGRAPH_MAX_S = 45` s), cutting the **source** at its sentence ends
