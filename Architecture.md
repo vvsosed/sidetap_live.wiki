@@ -29,6 +29,10 @@ flowchart TB
         VM --> MSG["Messenger input"]
     end
 
+    %% Dagre gives two subgraphs with no edge between them no rank order, so
+    %% they land side by side. This invisible link forces IN above OUT.
+    IN ~~~ OUT
+
     style D1 fill:#4c6ef5,color:#fff
     style D2 fill:#4c6ef5,color:#fff
     style DUCK fill:#f59f00,color:#000
