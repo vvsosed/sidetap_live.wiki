@@ -110,6 +110,7 @@ stateDiagram-v2
     Closed --> Closed: more speech<br/>hold timer resets
     Closed --> Open: DUCK_HOLD_S = 0.4s<br/>with no speech
     Closed --> Open: Playout.run finally<br/>ANY exit path
+    Closed --> Open: bypass engaged<br/>stays open until released
 
     note right of Open
         Original audible.
@@ -124,17 +125,38 @@ stateDiagram-v2
 Three details that are each a bug if you get them wrong:
 
 **1. It triggers on energy, not on bytes arriving.** The model emits a continuous
-24 kHz stream whether or not it is translating — measured at ~151 s of audio
-returned for 154 s of pure digital silence in. Keyed on byte presence, the duck
-closes on the first chunk and **never reopens**, muting the remote party for the
-entire call.
+24 kHz stream whether or not it is translating — measured at ~587 s of audio
+returned for 591 s of pure digital silence in, 99.36% of the connection's
+lifetime ([experiment 3](Experiments#experiment-3--session-limits)). Keyed on
+byte presence, the duck closes on the first chunk and **never reopens**, muting
+the remote party for the entire call.
 
-| Condition | 20 ms frames above threshold |
+| Condition | 20 ms frames above a peak of 1000 |
 |---|---|
 | Session open, nothing to translate | **0.04%** |
 | Actively translating | **75.5%** |
 
-Hence `SPEECH_PEAK = 2000`.
+Hence `SPEECH_PEAK = 2000`, above the worst idle peak the lab ever saw (1078).
+On a real call what the model emits between utterances is **exact digital
+silence**, not a hiss — 21.2% of the IN stream and 48.0% of OUT
+([experiment 6](Experiments#experiment-6--can-padding-be-told-from-speech)) —
+so the threshold has more margin than it was designed with. The one watch
+item is OUT's speech level, measured at a median peak of 591 on one call and
+3475 on the next; the first was a labelling artefact, and whether the level is
+*stable* across calls is still open.
+
+**`DRAIN_PEAK = 64` is deliberately a different number.** The duck asks "is
+the model translating"; the playout drain asks "is this frame silence", and
+it removes the model's padding so that queue depth does not become delay. A
+drain keyed on 2000 cut most genuine OUT speech on the quieter call, and OUT
+has no raw path to fall back to. 64 is an order of magnitude below either
+measured level.
+
+**If `wpctl` fails, the pane says so.** A failed volume call used to return
+`False` in silence and be retried every 20 ms. The duck now counts its
+transitions and failures, and `DUCK FAILING` on the pane means the original is
+playing at full volume under the translation. Never seen on a real call: 879
+transitions and 0 failures on 2026-10-16.
 
 **2. It defaults open and fails open.** `DuckControl.close()` flips its flag only
 on a *successful* `wpctl` call, and `Playout.run()`'s `finally` opens it
@@ -151,6 +173,43 @@ and leaves them speaking to nobody — worse than this program not working at al
 
 Conflate them and the duck silently never closes: the original plays under every
 translation for the whole call, with nothing on screen explaining why.
+
+---
+
+## Playout: pw-cat sets the pace
+
+The playout thread hands `pw-cat` one 20 ms chunk at a time. Once `pw-cat`'s
+16 KiB pipe is full, each `write()` blocks for about one chunk, so the thread
+runs at exactly realtime and the queue in front of it is the delay you hear.
+
+```mermaid
+flowchart LR
+    M["model<br/>250 ms chunks<br/>~1.09–1.12x realtime"] --> Q["queue<br/><i>depth = delay</i>"]
+    Q -->|"drain exact silence<br/>above --target-latency"| Q
+    Q -->|"20 ms chunks<br/>paced by the pipe"| PW["pw-cat"]
+    PW --> DEV["headphones or<br/>sidetap_tts_sink"]
+
+    style Q fill:#ffd8a8
+```
+
+Three consequences, each measured on a real call:
+
+- **Inflow runs over realtime** — 1.089x on IN and 1.123x on OUT, with bursts
+  at 2x — so without a drain the queue grows until the lag cap starts cutting
+  speech. The drain discards runs of exact silence of at least
+  `MIN_DRAIN_RUN_MS = 200` once the queue is deeper than `--target-latency`
+  (default 1 s), keeps `KEEP_PAUSE_MS = 100` of each pause, and reports what
+  it removed as `pad`, never `dropped`.
+- **Suppression must discard, not queue.** While bypassed or muted the thread
+  consumes nothing, so queueing filled the buffer to the cap and handed ~28 s
+  of unmediated conversation back on release. `submit()` discards while
+  suppressed and `set_suppressed` flushes on both edges.
+- **A sink that stopped draining would be invisible for 30 s**, because the
+  blocked thread cannot report itself and the first sign would be the lag cap
+  — or nothing, if bypass flushed the queue first. So the pump reads how long
+  the thread has been inside its current write and reports past
+  `SINK_STALL_S = 1 s` as `SINK STALLED`. Never fired on a real call; the
+  longest write seen is 0.14 s.
 
 ---
 

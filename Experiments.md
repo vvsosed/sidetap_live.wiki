@@ -1,11 +1,17 @@
 # Experiments
 
-Six measurements, all in [`docs/experiments/`](https://github.com/vvsosed/sidetap_live/tree/main/docs/experiments).
+Seven measurements in six files, all in
+[`docs/experiments/`](https://github.com/vvsosed/sidetap_live/tree/main/docs/experiments)
+— the 1007 post-mortem is an addendum to `01-connect.md`, because a real call
+found it rather than an experiment.
 
-> **Prefer a number from here over a claim from memory.**
-> **Four of the six contradicted either Google's documentation or the original
-> design**, and two of those would have produced code that passed every offline
-> test and failed only on a live call.
+> **Prefer a number from here over a claim from memory — and prefer one taken
+> from a real call over one taken from a fed clip.** Five of the seven
+> contradicted either Google's documentation, the original design, or an
+> earlier experiment, and three of those produced code that passed every
+> offline test and failed only on a live call. **Experiment 6 corrects
+> experiments 2 and 4**: both were calibrated on sessions with nothing to
+> translate, and neither described a live call.
 
 ```mermaid
 flowchart LR
@@ -14,20 +20,23 @@ flowchart LR
     E3["3 · Session limits<br/>GoAway"] --> V3{"?"}
     E4["4 · Pacing<br/>does lag grow?"] --> V4{"?"}
     E5["5 · Detection<br/>accented English"] --> V5{"?"}
-    E6["6 · Region subtags<br/>1007 post-mortem"] --> V6{"?"}
+    E6["6 · Padding<br/>on a real call"] --> V6{"?"}
+    E7["1007 post-mortem<br/>region subtags"] --> V7{"?"}
 
     V1 -->|"⚠ config shape wrong"| C1["translation_config<br/>is top-level"]
     V2 -->|"⚠ unplanned finding"| C2["continuous output stream<br/>→ duck on ENERGY"]
     V3 -->|"⚠ stricter than docs"| C3["GoAway is an<br/>instruction; 1008"]
-    V4 -->|"✅ as hoped"| C4["lag FLAT<br/>0.19–0.31 s"]
+    V4 -->|"✅ for 96 s"| C4["speech lag FLAT —<br/>but the queue is fed bytes"]
     V5 -->|"✅ as hoped"| C5["accent detected<br/>cleanly"]
-    V6 -->|"⚠ silent trap"| C6["no region subtag"]
+    V6 -->|"⚠ corrects 2 and 4"| C6["padding is exact silence;<br/>inflow 1.09–1.12x;<br/>a healthy stream is 0.97–1.05x"]
+    V7 -->|"⚠ silent trap"| C7["no region subtag"]
 
     style C1 fill:#ffe3e3
     style C2 fill:#ffe3e3
     style C3 fill:#ffe3e3
     style C6 fill:#ffe3e3
-    style C4 fill:#d3f9d8
+    style C7 fill:#ffe3e3
+    style C4 fill:#fff3bf
     style C5 fill:#d3f9d8
 ```
 
@@ -108,6 +117,13 @@ duck keyed on *bytes arriving* closes once and never reopens.
 
 → [Invariant](Invariants#the-duck-triggers-on-audio-energy-not-byte-presence)
 
+> **Corrected by experiment 6.** The idle level here — a worst peak of 1078 —
+> came from a session fed prerecorded audio already in the target language, so
+> it described a model with nothing to do. On a real call the inter-utterance
+> output is *exact digital silence*. The finding that output arrives whether or
+> not there is anything to translate stands; the level did not transfer, which
+> is why the playout drain keys on `DRAIN_PEAK = 64` rather than on this floor.
+
 ### A fixture footnote worth knowing
 
 `tests/fixtures/speech_en_16k.raw` is **Russian speech**, despite its name — a
@@ -141,13 +157,23 @@ the connection after receiving a GoAway signal once the session durat…')
 This experiment deliberately did not close, to find out what happens. The real
 implementation must.
 
+### Unplanned finding: output never stops
+
+The receiver logged **28.2 MB of 24 kHz audio returned in response to 591 s of
+pure digital silence** — about 587 s of audio, 99.36% of the connection's
+lifetime. This is the number behind "the model never closes its audio
+channel", and with experiment 2's content measurement it is why the duck
+triggers on energy. Qualified by experiment 6's 2026-10-13 addendum:
+continuous is what a *healthy* session does, not a guarantee.
+
 → [Session Lifecycle](Session-Lifecycle#why-a-session-ends-goaway-is-an-instruction-not-a-warning)
 
 ---
 
 ## Experiment 4 — does lag grow under continuous speech?
 
-**Verdict: FLAT.** This is the headline result of the project.
+**Verdict: flat, for 96 s, on the speech-time measure.** It was read as the
+headline result of the project, and the addendum below is why it is not.
 
 Across 96.2 s of dense (88.5%-density) continuous narration, event-by-event lag
 holds in a **0.19–0.31 s band** from the first bucket to the last.
@@ -189,6 +215,26 @@ number the original metric would have reported, obscuring everything above.
 > one condition tested*. Two humans interrupting each other is
 > [manual smoke check 10](Testing#the-manual-checklist), and it is not done.
 
+### Addendum, 2026-10-05: the raw-byte ratio is the one that governs backlog
+
+The 0.894 speech-time ratio is correct and still the right answer to "does
+the model translate faster than it is spoken". It is the wrong number for
+"does the playout queue grow", and that distinction cost a real call.
+
+The figure set aside above as uninformative — **raw output 99.50 s against
+98.29 s of sending, a ratio of 1.012** — is the only one the playout queue
+responds to. The interpreter enqueues every output byte, speech or not, and
+playout drains at exactly realtime, so any raw ratio above 1.0 accumulates as
+queue depth, and **queue depth is latency**. Every translating run on record
+is above 1.0 on that measure.
+
+A 31.7-minute Teams call that day discarded **1,688 s of IN audio at the lag
+cap — 89% of the stream** — and 44% of OUT. The inflow inferred from that
+log, 1.89x, was the first explanation; experiment 6 showed it was wrong
+attribution, because most of the discard came from a suppression bug
+refilling the queue. The lesson stands either way: **a backlog is not visible
+in a 96-second test.** Report both ratios, and run for minutes.
+
 ---
 
 ## Experiment 5 — is accented English detected as English?
@@ -214,10 +260,101 @@ the transcript is an event stream and not a source/target pairing.**
 
 ---
 
-## Experiment 6 — the 1007 post-mortem
+## Experiment 6 — can padding be told from speech?
 
-Not a planned experiment. It came out of a real call dying a second in, and it
-is recorded because **the method matters more than the finding.**
+**Date:** 2026-10-08, a real 30.5-minute ru↔en Teams call recorded with
+`--probe-audio`; addenda from 40-minute and 22-minute calls after it. The
+first experiment taken from a live call rather than a fed clip, and the one
+that corrects 2 and 4.
+
+**Question:** the model's keep-alive padding makes the queue grow; can it be
+told from speech reliably enough to drain?
+
+### Delivery rate, measured properly
+
+| | audio | wall clock | rate | worst 10 s window |
+|---|---|---|---|---|
+| IN | 2,844.2 s | 2,611.4 s | **1.089x** | 2.08x |
+| OUT | 2,129.5 s | 1,896.9 s | **1.123x** | 2.07x |
+
+About 9–12% over realtime with short bursts at 2x — not the 1.89x inferred
+from logs, and comfortably inside what the drain can shed. Chunks are
+**12,000 bytes = 250 ms**, every one, both directions.
+
+### What the model emits between utterances
+
+Exact digital silence, not a hiss: **21.2% of the IN stream and 48.0% of OUT**
+are runs of zeros, almost all in runs long enough to act on. Frame peaks split
+by the model's own speaking signal (seconds since the last output
+transcription, which does not depend on amplitude):
+
+| | p25 | p50 | p75 | p90 | p99 |
+|---|---|---|---|---|---|
+| IN speaking | 179 | **5480** | 14478 | 19761 | 24166 |
+| IN idle | 0 | **0** | 0 | 37 | 18492 |
+| OUT speaking (corrected, 2026-10-09) | — | **3475** | — | 15875 | — |
+| OUT idle | 0 | **0** | 29 | 79 | 584 |
+
+The first pass put OUT's speech median at 591 — a labelling artefact from a
+call where OUT carried ~40 s of speech. The 2026-10-09 sample of 11,323 frames
+is the one to trust. Whether OUT's level is *stable* across calls is still
+open.
+
+### Conclusions
+
+1. **`DRAIN_PEAK = 64`, separate from `SPEECH_PEAK`.** The drain needs "is
+   this silence"; the duck needs "is the model translating". A drain keyed on
+   2000 cut most genuine OUT speech on the quieter call, and OUT has no raw
+   path to fall back to.
+2. **The queue-depth problem is small and solvable**: ~10% to shed, ~20%
+   available at zero risk.
+3. **The 30 s backlogs were suppression, not inflow.** Every one of the 325
+   lag-cap drops on 2026-10-08 fell inside two bypass or mute windows, with 17
+   minutes of zero drops between them. Playout consumed nothing while
+   suppressed but kept queueing; reproduced: 80 s of bypass left 27.92 s
+   queued. Fixed by discarding on submit and flushing on both edges — the
+   2026-10-09 call, with four bypasses and a 30-minute mute, dropped **zero**.
+
+### Addendum, 2026-10-13: the continuous stream is not always continuous
+
+Read by **10-second window** rather than whole-call average:
+
+| session | length | overall | windows min / median / max | n |
+|---|---|---|---|---|
+| 2026-10-12, 22.3 min | healthy | 1.001x | **0.97 / 1.00 / 1.05** | 133 |
+| 2026-10-13, 1.7 min | degraded | 0.909x | **0.20 / 1.00 / 2.08** | 10 |
+| 2026-10-13, 33.7 s | half-dead | 0.282x | **0.20 / 0.30 / 0.35** | 3 |
+
+**A healthy session is a rock.** The half-dead one delivered 9.5 s of audio
+over 33.7 s with 0.4% exact silence against the 11.9–31.3% the healthy probes
+carry: the keep-alive stream had stopped, only speech arrived, and
+transcription text kept the socket looking alive. Nothing in the program
+noticed. The degraded one reads healthy on the whole-call average and is not —
+**averaging over a stall hides the stall.**
+
+So delivery rate is judged at runtime: `STARVED_WINDOW_S = 10`,
+`STARVED_RATIO = 0.5`, reported as `OUTPUT STALLING` and never acted on.
+Replayed against all probes, the healthy call produces 79 verdicts and never
+alarms; both bad sessions alarm at their first verdict, 23 s before the user
+gave up on one of them.
+
+### Still open
+
+- **Why the stream stalls.** Server, edge or network is not answerable from
+  this side. On 2026-10-16 three more stalls were the link: both directions
+  fell together and each ended in a keepalive or handshake timeout.
+- **OUT's speech level across calls.** One call at 591 and one at 3475 is not
+  a distribution.
+
+→ [Invariants: Playout](Invariants#playout)
+
+---
+
+## The 1007 post-mortem
+
+Not a planned experiment — an addendum to `01-connect.md`. It came out of a
+real call dying a second in, and it is recorded because **the method matters
+more than the finding.**
 
 ```
 ru      20 blocks  OK        ru-RU   20 blocks  FAIL
@@ -248,3 +385,5 @@ thing does not check the real thing.
 | **Two people overlapping** | The central question. Needs a second human. |
 | **More than two parties**, 5.1 audio | Port pairing is stereo/mono only. |
 | **A call longer than an hour** | One rotation is measured. Six consecutive ones are not. |
+| **A whole call's cost** | The per-direction rate is exact; a measured figure for a real two-way call has not been taken. |
+| **A playout sink that stops draining** | `SINK STALLED` exists for it and has never fired; the longest write on record is 0.14 s. |

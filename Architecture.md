@@ -111,7 +111,7 @@ flowchart TB
     style TUI fill:#d3f9d8
 ```
 
-Two rules hold this together:
+Three rules hold this together:
 
 1. **The pipeline never calls into Textual.** Workers write to a lock-guarded
    `Metrics` snapshot; `tui.py` polls it. That one-way dependency is what makes
@@ -120,6 +120,12 @@ Two rules hold this together:
    records.** `GoAway` opens a replacement, `Closed` sets a flag, a handle is
    stored — and the pump acts on them when the next block arrives.
    ([why](Invariants#every-state-transition-happens-on-the-pump-thread-the-receive-thread-only-records))
+3. **The pump judges health, every block, suspended included.** Dead air, the
+   output delivery rate and the playout sink's write are all checked from the
+   pump rather than from the thread that would notice, because a stream that
+   stops dead delivers no event to judge, and a thread stuck in a write cannot
+   report itself. Each check **only reports** — to the pane, and to the log
+   under `--no-tui`.
 
 The capture health poller samples `overlap_pct` because overlap is a property of
 the **two tracks together**, and neither pump can see the other.
@@ -143,6 +149,7 @@ the **two tracks together**, and neither pump can see the other.
 | `interpreter.py` | `DirectionInterpreter` — lifecycle, rotation, send/receive | **new** |
 | `preroll.py` | `PreRoll` — bounded ring of recent capture | **new** |
 | `cost.py` | audio-token rates as configuration | **new** |
+| `probe.py` | `AudioProbe` — per-frame output energy and playout-side records to `.audio-probe.jsonl`, behind `--probe-audio`; diagnostic only | **new** |
 | `playout.py` | chunk queue, `DuckControl`, `has_speech` | rewritten |
 | `metrics.py` | backlog, offset, overlap, rotations, cost | ported, reshaped |
 | `transcript.py` | event-stream `.jsonl` + three `.md` renderings (interleaved, original, translated) | rewritten |
@@ -165,6 +172,7 @@ flowchart TB
     INT --> LIVE["live.py"]
     INT --> PRE["preroll.py"]
     INT --> ACT["activity.py"]
+    INT --> PROBE["probe.py"]
     CAP --> REC["recorder.py"]
     CAP --> TAP["tap.py"]
     TAP --> GRAPH["graph.py"]
@@ -184,7 +192,7 @@ flowchart TB
 
 `types.py` and `ports.py` are the floor: stdlib only, no third-party imports, no
 I/O. Everything above them can be faked at that boundary, which is how
-[351 tests run with no hardware](Testing).
+[457 tests run with no hardware](Testing).
 
 ---
 

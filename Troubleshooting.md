@@ -22,6 +22,8 @@ flowchart TB
     S --> D["It dies a second<br/>after connecting"]
     S --> E["The text looks<br/>like fragments"]
     S --> F["It falls further<br/>and further behind"]
+    S --> G["The pane says<br/>suspended (bypass)"]
+    S --> H["OUTPUT STALLING<br/>or DEAD AIR with<br/>a red line"]
 
     A --> A1["→ Nothing comes out"]
     B --> B1["→ The duck never closes"]
@@ -29,10 +31,13 @@ flowchart TB
     D --> D1["→ 1007"]
     E --> E1["→ Expected. Not a bug."]
     F --> F1["→ Backlog climbing"]
+    G --> G1["→ Expected. The billing guard."]
+    H --> H1["→ The link, or the server's<br/>own reason"]
 
     style D1 fill:#ffe3e3
     style F1 fill:#ffd8a8
     style E1 fill:#d3f9d8
+    style G1 fill:#d3f9d8
 ```
 
 ---
@@ -69,6 +74,82 @@ network event — the server honours the window to the second.
 Check that `seconds_of()` is coercing the **string** `'50s'`, and that the
 rotation actually closes the outgoing session rather than only opening the
 replacement. See [Session Lifecycle](Session-Lifecycle#rotation-make-before-break).
+
+---
+
+## The pane says `suspended (bypass)` or `suspended (mute)` while people are talking
+
+**Expected.** Bypass suppresses both directions' playout and mute suppresses
+OUT's; 30 s later (`SUPPRESSED_SUSPEND_S`) the suppressed session is closed,
+because holding it open costs about $2.21 an hour for audio nobody hears. The
+voice you still hear under bypass is the remote party's own, through the
+opened duck. Incoming speech cannot wake a suppressed direction; releasing the
+key does, at once.
+
+The 2026-10-16 call showed the cycle twelve times: every `bypass engaged` was
+followed 30.0 s later by `in session closed (output suppressed)`, and every
+release by a fresh session within 2–4 s. If you want the session held open
+through a bypass — the transcript text keeps streaming, the audio is still
+discarded — run with `--no-idle-suspend` and accept the bill.
+
+There is no mode that sends your raw voice while still translating theirs.
+`m` is the mirror image: OUT off, IN on.
+
+---
+
+## `OUTPUT STALLING`, then `DEAD AIR`, then it recovers on its own
+
+`rate` fell under 0.5x: the session is up and delivering a fraction of a
+stream that is meant to be continuous. Two causes have been seen, and the log
+tells them apart.
+
+**The link.** On 2026-10-16 both directions fell together three times, and
+each episode ended with one of:
+
+```
+sent 1011 (internal error) keepalive ping timeout; no close frame received
+timed out during opening handshake
+live outbound queue full; dropped a block
+```
+
+The first is `websockets`' own doing — its ping got no pong — and is the only
+automatic detection of a dead socket, arriving up to 40 s after the stream
+stops. The second and third mean the socket is not accepting data at all. The
+direction reconnects on its own once the link is back; nothing to do but wait,
+and press `f` afterwards if the catch-up burst left a backlog (11 s on that
+call).
+
+**A half-dead session.** On 2026-10-13 the keep-alive stream stopped while
+transcription text kept arriving, so the socket looked alive and only speech
+came through, in bursts with holes between them. Nothing reconnects from that
+on its own; quit and start again. Why the stream stalls is not answerable from
+this side — see [experiment 6](Experiments#experiment-6--can-padding-be-told-from-speech).
+
+In both cases `DEAD AIR` is the consequence, not a second fault.
+
+---
+
+## `DEAD AIR` on every session, with a red line under it
+
+Read the red line. It is the server's own close reason, and under the TUI it
+is the only place you will see it. The one seen so far:
+
+```
+1011 ... Your project has exceeded its monthly spending cap
+```
+
+Only the account holder can clear that, at the URL in the message; nothing in
+this program can. Before this was wired the screen said `DEAD AIR`, the log
+said `session closed (died)`, and the direction reconnected once every 0.51 s
+for minutes. Now a death inside `SESSION_PROBATION_S = 10` of opening is paced
+like a failed open, and after `FATAL_OPEN_FAILURES = 5` the direction reports
+itself dead and its pump stops.
+
+**`doctor` said `OK` and the call still died at once.** Its `live session`
+check opens and closes a session without reading events, and a server-side
+refusal arrives as an event. `OK` there proves the SDK constructs a client; it
+does not prove the key works. Check 12 of `docs/manual-smoke.md` stages this
+deliberately with a wrong key.
 
 ---
 
@@ -150,9 +231,11 @@ Check its `session_state` in the TUI.
 
 | State shown | Meaning |
 |---|---|
-| `SUSPENDED` | normal if idle — it wakes on speech |
-| `OPENING`, and stuck | **a bug.** Nothing re-wakes an `OPENING` direction and nothing sends from one. A failed open must fall back to `SUSPENDED`. |
-| `OVERLAPPING`, and stuck | the replacement never went warm, or the outgoing output never read as silent |
+| `suspended` | normal if idle — it wakes on speech |
+| `suspended (bypass)` / `suspended (mute)` | held there by the hotkey; it wakes when you release it |
+| `opening`, and stuck | **a bug.** Nothing re-wakes an `OPENING` direction and nothing sends from one. A failed open must fall back to `SUSPENDED`. |
+| `overlapping`, and stuck | the replacement never went warm, or the outgoing output never read as silent |
+| `running` with `rate` under 0.5x | the stream is half-dead — see `OUTPUT STALLING` above |
 
 A stuck `OVERLAPPING` past `OVERLAP_MAX_S = 15` s is usually the
 `find_silence_boundary(...) is None` mistake — it makes continuous speech read
@@ -169,27 +252,45 @@ see one of these again, the handling has regressed:
 | `could not open a replacement session` | the replacement never opened, the rotation was never retried, and the server ended the session with 1008 at `time_left` |
 | `replacement session died before taking over` | expected, and healthy — it stays on the outgoing session and retries |
 
-If a direction is `RUNNING`, its `backlog` is flat at zero and no audio is
-playing, the session behind it is dead. Restart the call; there is no hotkey
-that reopens a session.
+If a direction is `running`, its `backlog` is flat at zero and no audio is
+playing, look at `rate`: a dead stream reads `—` or a fraction, and a mid-call
+death now reconnects at once on its own. If `rate` reads `1.00x` and you still
+hear nothing, that is the case `SINK STALLED` was built for and has never
+caught; note what the pane says and what you hear before toggling anything.
+There is no hotkey that reopens a session; quit and start again.
 
 ---
 
 ## `backlog` climbs and keeps climbing
 
-**This is the headline finding, not a display bug.** It means the single-box
-approach inherits the problem this project was built to escape.
+`backlog` is the delay you hear. The model holds its audio channel open
+continuously and delivers at 1.089x realtime on IN and 1.123x on OUT, so
+without the drain the queue grows until `--lag-cap` starts cutting speech.
+The drain removes exact silence above `--target-latency` (default 1 s) and
+reports it as `pad`, which runs to hundreds of seconds in a long call and is
+not a fault.
 
-Before concluding that, rule out the mundane:
+Expectation on a real call: `backlog` **1–3 s and flat**, `dropped 0.0s/0` for
+the whole call. Then rule out the mundane:
 
-- `--lag-cap` set very high — raising it means hearing more while falling
-  further behind; it does not stop the backlog growing
-- the machine is starved and `playout` is under-feeding `pw-cat`
-- `dropped` rising at the same time, which means the cap *is* working
+- **A network stall just ended.** The server's buffered output arrives in a
+  burst at 2–3x and the drain sheds only silence, so speech stays queued —
+  11 s on 2026-10-16. Press `f`.
+- **`pad` is not moving** while `backlog` climbs: the drain is not running.
+  `--target-latency` above `--lag-cap`? `-v` logs every drain.
+- **`dropped` is rising** at the same time: the cap *is* working, and
+  sentences are being lost. That used to be the suppression bug — 325 drops
+  on 2026-10-08, all inside two bypass windows — which is fixed; a recurrence
+  after a bypass is a regression.
+- **It climbs through one long uninterrupted stretch** and falls at the next
+  pause: that is the model running ahead, the queue holding real speech, and
+  the delay tracking that lead. The drain bounds the padding only.
 
-Expectation from the lab: `backlog` near zero, `offset` near 0.25 s, both flat.
-[Experiment 4](Experiments#experiment-4--does-lag-grow-under-continuous-speech)
-measured 0.24 s → 0.25 s across 96 s of dense speech, output running 0.894× input.
+If none of those, **this is the headline finding, not a display bug**: the
+single-box approach inherits the problem this project was built to escape.
+Experiment 4's "lag is flat, 0.894x" was measured over 96 s of a fed clip and
+describes a different quantity; see
+[experiment 6](Experiments#experiment-6--can-padding-be-told-from-speech).
 
 ---
 
@@ -232,11 +333,25 @@ program's `--repair` tear down the other's live duck.
 
 ---
 
-## Every rotation is forced and idle-suspend never fires
+## `rot N (N forced)`, and idle-suspend never fires
 
 `webrtcvad` is not importable. `uv sync` installs `webrtcvad-wheels`.
 `doctor` reports this as a warning rather than a failure — the program still
-works, it just loses both optimisations.
+works, it just costs more and rotates worse: rotation can no longer wait for
+a gap in the output, and the idle timer has no speech signal to key on.
+
+---
+
+## After I released bypass, the other party heard what I said while muted
+
+That must not happen, and if it does it is a serious bug, not a tuning
+problem. Release clears the pre-roll precisely so that `_open(replay=True)`
+cannot send the model the last `PREROLL_S = 3` s of what was said while
+suppressed. Likewise ~28 s of stale translation playing *at* the remote party
+after a bypass was the 2026-10-08 suppression bug: playout queued while
+suppressed and handed it all back on release. Both are covered by
+[the invariant](Invariants#suppression-must-discard-not-queue); a recurrence
+is a regression.
 
 ---
 
@@ -264,8 +379,7 @@ audio back even when this happens.
 ## Ctrl-C does nothing, or the graph is still rewired after exit
 
 Textual clears the terminal's `ISIG` flag while it owns the screen, so **Ctrl-C
-is not delivered as a signal at all** during a call — its own `ctrl+c` binding
-only prints a hint. Use **`q`**.
+is not delivered as a signal at all** during a call. Use **`q`**.
 
 `SIGTERM` (`kill <pid>`, `systemctl stop`) does work: the TUI polls
 `session.stop` at 10 Hz and exits, which is what lets `shutdown()` and
@@ -289,3 +403,24 @@ uv run sidetap-live devices
 An application's `Stream/Output` node does not exist until it is actually
 playing audio. A pre-call listing shows nothing useful, and `--app` matching
 against a node that does not exist yet finds nothing.
+
+---
+
+## What to grep for
+
+The log is small on a healthy call, so anything in it is worth reading.
+
+| Line | Means |
+|---|---|
+| `bypass engaged` / `bypass released`, `mute out engaged` | when you pressed them — the reference for everything below |
+| `<dir> session closed (idle)` | 45 s of input silence; wakes on speech |
+| `<dir> session closed (output suppressed)` | 30 s of bypass or mute; wakes on release |
+| `<dir> session closed (died: ...)` | the server's or the socket's reason, verbatim |
+| `<dir> output arriving at 0.22x realtime; ... half-dead` | `OUTPUT STALLING` |
+| `live outbound queue full; dropped a block` | the socket is not accepting data |
+| `sent 1011 (internal error) keepalive ping timeout` | `websockets` closed a dead socket — ours, not the server's |
+| `<dir> could not open a session` | a *local* error; a server refusal arrives as `died:` instead |
+| `<dir> replacement session died before taking over` | healthy — the outgoing session stays on air and retries |
+| `<dir> playout 12.3s behind; dropped 4.0s at a pause` | the lag cap cut translated speech |
+| `drained` (at `-v`) | the padding drain working |
+| `SINK STALLED`, `DUCK FAILING`, `DEAD AIR`, `NO AUDIO` | under `--no-tui`, the pane alarms as log errors |

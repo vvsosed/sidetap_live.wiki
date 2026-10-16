@@ -105,12 +105,25 @@ offsets to correct, so sidetap's "audio time is not elapsed time" invariant has
 
 | | |
 |---|---|
-| **Automated tests** | 351, running with no audio hardware, no network, no credentials |
-| **Experiments** | 6 measurements, [recorded with their numbers](Experiments) |
-| **Real calls** | 2, both surfacing bugs the suite could not ([see why](Testing#what-the-suite-structurally-cannot-catch)) |
-| **Next milestone** | [`docs/manual-smoke.md`](Testing#the-manual-checklist) — 12 checks that need a second human |
+| **Automated tests** | 457, running with no audio hardware, no network, no credentials |
+| **Experiments** | 7 measurements in 6 files, [recorded with their numbers](Experiments) — experiment 6 corrects 2 and 4 |
+| **Real calls** | on record from 2026-09-23 to 2026-10-16, ru↔en Teams calls of 30–40 minutes among them; most surfaced a bug the suite could not ([see why](Testing#what-the-suite-structurally-cannot-catch)) |
+| **Next milestone** | [`docs/manual-smoke.md`](Testing#the-manual-checklist) — 15 checks that need a second human, and a list at its end of changes no run has exercised yet |
+| **License** | MIT |
 
 The single most important unanswered question is **check 10**: deliberately talk
 over each other and watch whether `overlap` rises while `backlog` stays flat.
 That is the question the whole project exists to answer, and it cannot be
 answered without another person on the call.
+
+Three things a first-time reader should know before the pages below make
+sense:
+
+- **The model never closes its audio channel.** It streams output whether or
+  not it is translating, a little faster than realtime. Everything about the
+  duck, the playout drain and the cost model follows from that.
+- **A connection lasts about nine minutes.** Rotation is make-before-break,
+  and the voice survives it.
+- **Pressing `b` or `m` closes the session after 30 s.** The pane then reads
+  `suspended (bypass)` or `suspended (mute)`. That is the billing guard
+  working, not a fault — it was reported as one twice.

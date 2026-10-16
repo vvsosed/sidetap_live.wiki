@@ -26,10 +26,17 @@ mindmap
       No region subtag
       Rotation is make-before-break
       Failed open to SUSPENDED
+      Accepted then dropped is a failed open
+      Half-dead is not quiet
+      Say why on screen
     Stream
       activity observes, never gates
       Duck on ENERGY, not bytes
       has_speech, not inverted silence
+    Playout
+      Queue depth is latency
+      Suppression discards, never queues
+      A stalled sink is reported, not fixed
 ```
 
 ---
@@ -223,7 +230,51 @@ rate-limit ban — but retrying forever is its own failure. A blip clears; a
 rejected language code fails identically every time. After
 `FATAL_OPEN_FAILURES = 5` the direction reports itself dead once through
 `Session._on_direction_fatal`, which stops that direction's pump and stops the
-call when both are gone. Retries continue; only the report is latched.
+call when both are gone. **The pump must watch both stop flags** —
+`run._EitherEvent(stop, direction_stop[direction])`. Handed `stop` alone, the
+fatal set a flag nothing read, and the reconnects went on at about 24 a minute
+for the whole call.
+
+### A session the server accepts and then drops is a failed open
+
+`sessions.open()` returns before it has connected, so a server-side refusal —
+revoked key, rejected language code, quota, spending cap — never raises out of
+it; it arrives as a `Closed` on the receive thread. `_open` used to take the
+success path on every attempt.
+
+**Breaks:** on 2026-10-12 a spending cap made the server accept every
+connection and close it with 1011 inside a second: **one reopen every 0.51 s**
+for minutes, with neither the backoff nor the give-up able to engage — the
+rate-limit-ban hazard above, reached through a door it did not cover. So a
+death inside `SESSION_PROBATION_S = 10` of opening is counted and paced like a
+failed open, and only a session that outlives that window clears the
+accounting. A mid-call death still reconnects at once, on the last handle.
+
+### A session delivering a fraction of its stream is half-dead, not quiet
+
+A healthy session sits at 0.97–1.05x realtime over every 10 s window. On
+2026-10-13 two did not: the keep-alive stream stopped and only speech arrived,
+in bursts with multi-second holes, while transcription text kept the socket
+looking alive.
+
+**Breaks:** nothing else can see it. The direction stays `RUNNING` with health
+`OK` until a `Closed` arrives, and the dead-air alarm cannot fire because the
+bursts keep clearing it. `_check_output_rate` judges `STARVED_WINDOW_S` of wall
+clock against `STARVED_RATIO` on the pump, skips probation, and **only
+reports** as `OUTPUT STALLING`. Never average over a whole call: the second
+bad session reads 0.909x overall and swings 0.20x→2.08x per window.
+
+### A direction that cannot keep a session says why on screen
+
+The server's close reason names the cause and sometimes carries the URL that
+clears it. It is published verbatim as `session_error` and rendered in red on
+its own line in the pane; a startup failure is written to the log as well as
+stderr.
+
+**Breaks:** under the TUI the log is a file nobody is watching, so the screen
+said `DEAD AIR`, the log said `session closed (died)`, and the reason reached
+nobody. A startup failure left a zero-byte log file and its explanation on a
+terminal the next run cleared — four of thirteen runs on 2026-10-12.
 
 ### Routing defers until the duck has ports, not merely a node
 
@@ -249,7 +300,7 @@ resolve, which is something a user can act on.
 — all inside the function bodies that need them.
 
 **Breaks:** without this, the package cannot be imported with no credentials
-configured, and [the whole offline suite](Testing) stops working.
+configured, and [the whole offline suite](Testing) of 457 tests stops working.
 
 ---
 
@@ -279,16 +330,23 @@ the silence cut out changes what it hears. This is why the module is not called
 ### The duck triggers on audio ENERGY, not byte presence
 
 **Breaks:** the model emits a continuous 24 kHz stream whether or not it is
-translating — ~151 s of audio returned for 154 s of pure digital silence in.
-Keyed on bytes arriving, the duck closes on the first chunk and **never
-reopens**, muting the remote party for the entire call.
+translating — ~587 s of audio returned for 591 s of pure digital silence in,
+99.36% of the connection's lifetime. Keyed on bytes arriving, the duck closes
+on the first chunk and **never reopens**, muting the remote party for the
+entire call. "Continuous" is what a *healthy* session does, not a guarantee —
+see the half-dead invariant above.
 
-Measured distributions that set `SPEECH_PEAK = 2000`:
+Measured distributions that set `SPEECH_PEAK = 2000`, at a peak of 1000:
 
 | Condition | 20 ms frames above threshold |
 |---|---|
 | Idle | 0.04% |
 | Translating | 75.5% |
+
+That was lab audio. On a real call the inter-utterance output is exact digital
+silence, and OUT's speech level was measured at a median peak of 591 on one
+call and 3475 on the next — the first a labelling artefact. Whether OUT's level
+is stable across calls is a **watch item, not a known bug**.
 
 ### Use `has_speech()`, never `find_silence_boundary(...) is None`
 
@@ -297,6 +355,58 @@ right for the lag cap, wrong for "is this speech". A 250 ms chunk of clear
 speech routinely contains a quiet 20 ms frame inside a word. Inverting it makes
 the outgoing session read as silent during continuous speech and switches
 sessions **mid-word on every rotation**.
+
+---
+
+## Playout
+
+### Queue depth is latency, so playout must drain near-silence
+
+Inflow is raw bytes at over realtime — 1.089x on IN and 1.123x on OUT, bursts
+at 2x — and outflow is exactly realtime, paced by `pw-cat`. What the model
+emits between utterances is exact digital silence: 21.2% of the IN stream,
+48.0% of OUT. So the drain has roughly an order of magnitude of headroom.
+
+**`DRAIN_PEAK = 64` is deliberately not `SPEECH_PEAK`.** The drain asks "is
+this silence"; the duck asks "is the model translating". OUT's measured speech
+level moved between calls, so a drain keyed on 2000 cut most genuine OUT speech
+on the quieter one, and OUT has no raw path to fall back to.
+
+**Breaks:** without the drain the delay climbs until `--lag-cap` starts
+cutting speech; with the wrong threshold the remote party simply never hears
+part of what you said. Touch only runs of at least `MIN_DRAIN_RUN_MS`, leave
+`KEEP_PAUSE_MS` behind, count it as `pad` and never `dropped`, and keep
+`--lag-cap` above `--target-latency` or the cap fires first and reports padding
+as lost audio.
+
+### Suppression must discard, not queue
+
+`tick()` consumes nothing while suppressed. `submit()` discards while
+suppressed, and `set_suppressed` flushes on **both** edges. Bypass and mute
+log at INFO.
+
+**Breaks:** queueing filled the buffer to `LAG_CAP_S` with audio nobody can
+want — the conversation during bypass is unmediated — and leaving bypass
+handed back ~28 s of it to speak at the remote party. On 2026-10-08 this
+accounted for every one of the 325 lag-cap drops. Discarding is not enough on
+its own: the session is still open and billing, so `Session` tells the
+interpreter through `set_output_wanted`, and **release must clear the pre-roll
+and the dead-air clock** — otherwise the model is sent what was said while
+muted, and the first block after release sounds the earcon.
+
+### A playout sink that stops draining would be invisible for 30 s
+
+`pw-cat` paces playout by blocking `sink.write()` ~20 ms a chunk. A stream
+PipeWire stopped driving would block the thread for good, and the first sign
+would be the lag cap — unless bypass flushed the queue first.
+
+So `_check_sink` reads, on the pump every block, how long the playout thread
+has been inside its current write and reports past `SINK_STALL_S` as
+`SINK STALLED`; the same pass publishes the duck's counters as `DUCK FAILING`.
+**Neither has fired on a real call.** They were built for the 2026-10-15
+report of translation stopping after bypass, which the next day's probe showed
+was `SUPPRESSED_SUSPEND_S` doing its job. They only report: respawning
+`pw-cat` on a guess is the kind of fix this project's history warns about.
 
 ---
 

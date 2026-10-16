@@ -23,6 +23,19 @@ timeline
     Scope change   : head-to-head comparison DROPPED
     Real call 1    : 1007 on region subtags
     Real call 2    : fragments, not sentences
+    Real call 3    : 89% of IN discarded by the lag cap
+                   : the raw-byte ratio governs the queue
+    Experiment 6   : padding is EXACT SILENCE
+                   : suppression queued 28 s of bypass
+                   : drain at 64, discard while suppressed
+    Real calls 4-5 : a mute billed $1.12
+                   : suspend what nobody hears
+    Real call 6    : spending cap, one reopen per 0.51 s
+                   : probation, reason on screen
+    Real call 7    : a half-dead stream nothing could see
+                   : delivery rate per window
+    Real calls 8-9 : bypass's suspend read as a fault
+                   : the pane says why
 ```
 
 ---
@@ -109,9 +122,10 @@ true; they answer different questions.
 
 ### Duck trigger: output present → output energy
 
-The design said "close the duck while translated audio is flowing". Experiment 2
-discovered the model emits a continuous stream whether or not it has anything to
-say — **~151 s of audio returned for 154 s of pure digital silence in.**
+The design said "close the duck while translated audio is flowing". Experiments
+2 and 3 discovered the model emits a continuous stream whether or not it has
+anything to say — **~587 s of audio returned for 591 s of pure digital silence
+in.**
 
 Keyed on byte presence, the duck closes on the first chunk and never reopens,
 **muting the remote party for the entire call**. Every offline test would have
@@ -123,6 +137,46 @@ passed.
 | Translating | 75.5% |
 
 → `SPEECH_PEAK = 2000`
+
+### Pacing: "lag is flat, no backlog management needed" → drain the padding
+
+Experiment 4 measured the speech-time ratio at 0.894 over 96 s and concluded
+no backlog management was needed. The raw-byte ratio it set aside as
+"uninformative" was 1.012, and that is the one the playout queue responds to:
+inflow is every byte, outflow is realtime, and the difference is delay.
+
+A 31.7-minute call on 2026-10-05 discarded **89% of the IN stream** at the lag
+cap. The figure inferred from that log, 1.89x, was itself wrong — most of the
+discard came from a suppression bug refilling the queue — and experiment 6
+measured the real surplus on a live call at 1.089x on IN and 1.123x on OUT,
+with the padding between utterances being exact digital silence.
+
+| | Original | Final |
+|---|---|---|
+| The queue | grows until `--lag-cap` cuts speech | drained of exact silence above `--target-latency` |
+| Threshold | `SPEECH_PEAK = 2000` for everything | `DRAIN_PEAK = 64` for the drain, `SPEECH_PEAK` for the duck |
+| While bypassed | queued 28 s and handed it back on release | discarded on submit, flushed on both edges |
+| Evidence | a 96 s fed clip | 30- and 40-minute ru↔en calls |
+
+→ [Experiments](Experiments#experiment-6--can-padding-be-told-from-speech)
+
+### Idle-suspend: one timer → two
+
+`IDLE_SUSPEND_S` keys on input silence, so it never fires while you are muted
+and still talking. A ~30 minute mute on 2026-10-09 bought 2,129 s of OUT audio
+discarded on arrival. `SUPPRESSED_SUSPEND_S = 30` closes a direction nobody is
+listening to, with a grace period so a short bypass does not churn a session
+that emits nothing for its first ~3 s. The pane says `suspended (bypass)` or
+`suspended (mute)` because a bare `suspended` was reported as a fault on two
+consecutive days.
+
+### Alarms report; nothing repairs
+
+`OUTPUT STALLING`, `SINK STALLED` and `DUCK FAILING` all publish a judgement
+and change nothing. The thresholds rest on four probes and one call
+respectively, and this project's history is three fixes that passed every
+offline test and failed on a live one. A watchdog that respawns `pw-cat` or
+replaces a session on a guess would be a fourth.
 
 ### Scope: head-to-head comparison → evaluated on its own terms
 
@@ -184,6 +238,9 @@ showing the last two words.
 | **Region pinning** | The model is Gemini Developer API only, not Vertex. No `--project`, no ADC, no region. The network term in the latency budget is whatever Google's edge gives us. |
 | **Pairing source and target text** | There is no turn boundary to pair on. The transcript is an event stream. |
 | **Sharing the duck node with sidetap** | See above. |
+| **Making `open()` wait for the handshake** | It would make `"could not open a session"` mean something. But `_open_pending` runs on the receive thread during a rotation, so blocking there stalls the outgoing session's audio for the connect duration — 477–549 ms on a good network, unbounded on a bad one — in the one path make-before-break exists to protect. `SESSION_PROBATION_S` covers both channels instead. |
+| **Acting on an alarm automatically** | See "Alarms report; nothing repairs" above. |
+| **Speaker diarization** | `AudioTranscriptionConfig(diarization=True)` is silently ignored by this model. Tried on a branch that was closed unmerged. |
 
 ---
 
@@ -194,11 +251,16 @@ showing the last two words.
 | **Does overlap rise while backlog stays flat?** | The central one. Needs [manual smoke check 10](Testing#check-10-is-the-experiment) and a second human. |
 | Experiment 5 with the user's own voice | Five-minute job, not done |
 | Six consecutive rotations | One is measured; a full-hour call is not |
-| A LICENSE | The repository is public and has none |
+| Is OUT's speech level stable across calls? | 591 on one call, 3475 on the next. One of each is not a distribution; `has_speech` on OUT is a thing to watch, not to change |
+| Why does the output stream stall? | Two half-dead sessions on 2026-10-13 and three link outages on 2026-10-16. Server, edge or network is not answerable from this side; the program reports it |
+| What does a whole real two-way call cost? | The per-direction rate is known; a measured whole-call figure has not been taken |
+| `doctor` cannot see a server-side refusal | Its live-session check opens and closes without reading events, so a revoked key still reads `OK`. Check 12 of the smoke list stages the refusal in a call instead |
 | Shutdown latency | Recorder and sink teardown is sequential, ~2 s each before the join budget starts. Needs a subprocess-lifecycle change on the audio path, so it wants the smoke checklist, not a batch |
 
-Two entries left this table by being resolved rather than answered, and both
-are worth recording as corrections:
+Three entries left this table by being resolved rather than answered, and all
+are worth recording:
+
+- **A LICENSE.** MIT, since 2026-10-12.
 
 - **`_on_direction_fatal` is dead code.** It was, and is not any more — a code
   review wired `_open()`'s consecutive-failure count to it. See
@@ -216,8 +278,9 @@ are worth recording as corrections:
 |---|---|
 | Design spec | `docs/superpowers/specs/2026-09-20-sidetap-live-design.md` |
 | Implementation plan + execution record | `docs/superpowers/plans/2026-09-20-sidetap-live-v1.md` |
-| The six measurements | `docs/experiments/` |
+| The seven measurements, in six files | `docs/experiments/` — the 1007 post-mortem is an addendum to `01-connect.md` |
 | Manual checklist | `docs/manual-smoke.md` |
+| License | `LICENSE` — MIT |
 
 The plan carries an execution-status block recording completion and **the 14
 plan bugs found by the implementers** — worth reading before writing another
